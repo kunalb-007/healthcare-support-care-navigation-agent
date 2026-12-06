@@ -22,7 +22,7 @@ CORS:
 import asyncio
 from contextlib import asynccontextmanager
 
-from fastapi import Depends, FastAPI, HTTPException, Request, status
+from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.security import OAuth2PasswordRequestForm
@@ -141,6 +141,18 @@ async def extended_health_check() -> JSONResponse:
             },
         },
     )
+
+# ------------------------------------------------------------------
+# Lightweight uptime endpoint for external monitoring
+# ------------------------------------------------------------------
+
+@app.api_route(
+    "/uptime",
+    methods=["GET", "HEAD"],
+    include_in_schema=False
+)
+async def uptime_check():
+    return Response(status_code=200)
 
 
 def _check_neo4j() -> bool:
