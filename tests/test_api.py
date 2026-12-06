@@ -1,60 +1,44 @@
-"""
-tests/test_api.py
-------------------
-Integration tests for the FastAPI /chat and /health endpoints.
-
-The agent (run_agent) is mocked so no real LLM or database calls are made.
-"""
-
 import os
 import pytest
 from fastapi.testclient import TestClient
-from unittest.mock import patch, MagicMock
+from unittest.mock import patch
 
-# Must be set before any app module is imported so the Settings singleton
-# picks them up. Using os.environ directly (not setdefault) so they
-# override anything already present in the environment.
 os.environ["GROQ_API_KEY"] = "test-key-for-unit-tests"
 os.environ["ALLOWED_ORIGINS"] = "http://localhost:3000"
 
-from app.main import app  # noqa: E402  (import after env setup)
+from app.main import app
+from app.auth import get_current_patient_id
 
 
 @pytest.fixture
 def client():
-    """
-    TestClient that runs the FastAPI lifespan with two side-effects mocked:
-      - settings.validate() — would raise without a real API key
-      - init_appointments_db() — would create a real SQLite file
 
-    The lifespan itself still runs so the startup/shutdown path is exercised.
-    """
-    with (
-        patch("app.main.settings.validate"),          # skip config check
-        patch("app.main.init_appointments_db"),        # skip DB init
-        TestClient(app, raise_server_exceptions=False) as c,
-    ):
-        yield c
+    # Simulate an authenticated patient for API unit tests.
+    # This avoids requiring a real JWT for every individual test.
+    app.dependency_overrides[get_current_patient_id] = (
+        lambda: "P001"
+    )
 
+    try:
+        with (
+            patch("app.main.settings.validate"),
+            patch("app.main.init_appointments_db"),
+            TestClient(app, raise_server_exceptions=False) as c,
+        ):
+            yield c
 
-def _mock_agent_result(
-        answer="Test answer.",
-        total_turns=0,
-        tools_used=None,
-):
-    return {
-        "answer": answer,
-        "total_turns": total_turns,
-        "tools_used": tools_used or [],
-    }
+    finally:
+        app.dependency_overrides.pop(
+            get_current_patient_id,
+            None
+        )
 
 
-# ------------------------------------------------------------------
-# /chat endpoint tests
-# ------------------------------------------------------------------
+def _mock_agent_result(answer="Test answer.", total_turns=0, tools_used=None):
+    return {"answer": answer, "total_turns": total_turns, "tools_used": tools_used or []}
+
 
 class TestChatEndpoint:
-
     def test_valid_request_returns_200(self, client):
         with patch("app.main.run_agent", return_value=_mock_agent_result()):
             response = client.post("/chat", json={"message": "What is hypertension?"})
@@ -76,11 +60,9 @@ class TestChatEndpoint:
         tools = [{"tool": "calculate_bmi", "args": {"weight_kg": 70, "height_cm": 175}}]
         with patch("app.main.run_agent", return_value=_mock_agent_result(tools_used=tools, total_turns=1)):
             response = client.post("/chat", json={"message": "My BMI?"})
-        data = response.json()
-        assert data["total_turns"] == 1
+        assert response.json()["total_turns"] == 1
 
     def test_empty_message_returns_422(self, client):
-        """Empty message violates min_length=1 → 422 Unprocessable Entity."""
         response = client.post("/chat", json={"message": ""})
         assert response.status_code == 422
 
@@ -89,7 +71,6 @@ class TestChatEndpoint:
         assert response.status_code == 422
 
     def test_message_too_long_returns_422(self, client):
-        """Message exceeding max_length=1000 → 422."""
         response = client.post("/chat", json={"message": "x" * 1001})
         assert response.status_code == 422
 
@@ -99,7 +80,6 @@ class TestChatEndpoint:
         assert response.status_code == 500
 
     def test_500_response_does_not_expose_internals(self, client):
-        """Raw exception messages must not leak in 500 responses."""
         with patch("app.main.run_agent", side_effect=Exception("secret internal path /data/model")):
             response = client.post("/chat", json={"message": "Hello"})
         body = response.json()
@@ -107,12 +87,7 @@ class TestChatEndpoint:
         assert "secret" not in str(body)
 
 
-# ------------------------------------------------------------------
-# Health endpoint tests
-# ------------------------------------------------------------------
-
 class TestHealthEndpoints:
-
     def test_root_returns_200(self, client):
         response = client.get("/")
         assert response.status_code == 200
